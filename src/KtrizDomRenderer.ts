@@ -1,5 +1,5 @@
 import { Platform } from "obsidian";
-import { isKtrizRenderError } from "./KtrizCliRenderer";
+import { isKtrizRenderError, type RenderResult } from "./KtrizCliRenderer";
 
 const XLINK_NS = "http://www.w3.org/1999/xlink";
 
@@ -225,8 +225,12 @@ export function prepareZoomClone(svgEl: SVGElement): SVGElement {
 /** Default total-size cap for {@link SvgCache}, see its constructor doc. */
 export const SVG_CACHE_DEFAULT_MAX_BYTES = 16 * 1024 * 1024;
 
+function entryBytes(r: RenderResult): number {
+  return r.kind === "svg" ? r.svg.length : r.text.length;
+}
+
 /**
- * Bounded LRU-ish cache of rendered SVGs, keyed by a hash of the source.
+ * Bounded LRU-ish cache of render results (SVG or text), keyed by a hash of the source.
  *
  * Only successes belong in here — a failed render should always be retried
  * on the next view switch, since the cause (e.g. a bad CLI path) may have
@@ -235,8 +239,8 @@ export const SVG_CACHE_DEFAULT_MAX_BYTES = 16 * 1024 * 1024;
  * LRU for a cache of short diagram scripts without the bookkeeping a true
  * LRU needs.
  */
-export class SvgCache {
-  private readonly map = new Map<string, string>();
+export class RenderCache {
+  private readonly map = new Map<string, RenderResult>();
   private bytes = 0;
 
   /**
@@ -260,23 +264,23 @@ export class SvgCache {
     return this.map.size;
   }
 
-  get(key: string): string | undefined {
+  get(key: string): RenderResult | undefined {
     return this.map.get(key);
   }
 
-  put(key: string, svg: string): void {
+  put(key: string, result: RenderResult): void {
     const previous = this.map.get(key);
     if (previous !== undefined) {
       // Overwriting a key already present changes only *that* entry's byte
       // contribution — it must never evict a different entry, and the
       // superseded value's bytes must be subtracted before the new value's
       // are added below so it isn't double-counted.
-      this.bytes -= previous.length;
+      this.bytes -= entryBytes(previous);
     } else if (this.map.size >= this.maxSize) {
       this.evictOldest();
     }
-    this.map.set(key, svg);
-    this.bytes += svg.length;
+    this.map.set(key, result);
+    this.bytes += entryBytes(result);
     // `> 1`, not `> 0`: a single entry that alone exceeds `maxBytes` (never
     // happens with the plugin's own defaults — CLI_MAX_BUFFER caps one SVG
     // well under the default cap — but is reachable with a smaller
@@ -293,7 +297,7 @@ export class SvgCache {
     if (oldest === undefined) return;
     const oldestValue = this.map.get(oldest);
     this.map.delete(oldest);
-    if (oldestValue !== undefined) this.bytes -= oldestValue.length;
+    if (oldestValue !== undefined) this.bytes -= entryBytes(oldestValue);
   }
 
   clear(): void {
@@ -302,29 +306,50 @@ export class SvgCache {
   }
 }
 
+/** Backwards-compatible alias. */
+export { RenderCache as SvgCache };
+
 /**
- * Inject a freshly-rendered SVG and, only once that succeeds, add it to the
- * cache — used by `renderBlock`'s fresh-render path in `main.ts` (never the
- * cache-hit path, which has nothing new to cache). Order matters:
- * `injectSvg` throws on malformed SVG, and only a render that actually
- * parses belongs in the cache — see `SvgCache`'s doc comment above. Caching
- * first would poison the cache with a string that fails to parse on every
- * subsequent view switch until the block's source changes or settings are
- * saved. Pulled out of `main.ts` as a small pure function so this ordering
- * invariant is directly testable here rather than only reachable through
- * Obsidian's markdown code block processor API.
- *
- * `key` is `null` when `cacheKey` couldn't derive one (mobile, or hashing
- * failed) — nothing is cached in that case, matching `cacheKey`'s contract.
+ * Show plain-text script output in a labelled `<pre>`. Text only — never
+ * parsed as HTML or SVG.
+ */
+export function injectText(
+  result: Extract<RenderResult, { kind: "text" }>,
+  container: HTMLElement
+): void {
+  container.addClass("ktriz-diagram--text");
+  container.setAttribute("role", "group");
+  container.setAttribute("aria-label", "ktriz text output");
+  container.createDiv({ cls: "ktriz-text-label", text: "Text output" });
+  container.createEl("pre", { cls: "ktriz-text-pre", text: result.text });
+  if (result.truncated) {
+    container.createDiv({
+      cls: "ktriz-text-truncated",
+      text: `Output truncated: showing the first 64 KiB of ${Math.ceil(result.originalLength / 1024)} KiB.`,
+    });
+  }
+}
+
+/** The single place that turns a render result (fresh or cached) into DOM. */
+export function injectResult(result: RenderResult, container: HTMLElement): void {
+  if (result.kind === "svg") injectSvg(result.svg, container);
+  else injectText(result, container);
+}
+
+/**
+ * Inject a freshly-rendered result and, only once that succeeds, add it to
+ * the cache. Order matters: `injectSvg` throws on malformed SVG, and only a
+ * render that actually parses belongs in the cache. `key` is `null` when
+ * `cacheKey` couldn't derive one (mobile) — nothing is cached then.
  */
 export function injectAndCache(
-  svg: string,
+  result: RenderResult,
   container: HTMLElement,
-  cache: SvgCache,
+  cache: RenderCache,
   key: string | null
 ): void {
-  injectSvg(svg, container);
-  if (key) cache.put(key, svg);
+  injectResult(result, container);
+  if (key) cache.put(key, result);
 }
 
 /**

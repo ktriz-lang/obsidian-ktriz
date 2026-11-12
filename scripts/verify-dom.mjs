@@ -58,6 +58,8 @@ async function main() {
   const {
     injectSvg,
     injectAndCache,
+    injectResult,
+    RenderCache,
     renderErrorInto,
     prepareZoomClone,
     SvgCache,
@@ -498,21 +500,23 @@ async function main() {
     );
   }
 
+  const S = (svg) => ({ kind: "svg", svg });
+
   console.log("SvgCache: get/put and bounded eviction");
   {
     const cache = new SvgCache(3);
     check("empty cache size is 0", cache.size === 0);
-    cache.put("a", "svg-a");
-    cache.put("b", "svg-b");
-    cache.put("c", "svg-c");
+    cache.put("a", S("svg-a"));
+    cache.put("b", S("svg-b"));
+    cache.put("c", S("svg-c"));
     check("size after 3 puts is 3", cache.size === 3);
-    check("get returns what was put", cache.get("b") === "svg-b");
+    check("get returns what was put", cache.get("b")?.svg === "svg-b");
 
-    cache.put("d", "svg-d"); // over capacity — oldest ("a") must be evicted
+    cache.put("d", S("svg-d")); // over capacity — oldest ("a") must be evicted
     check("size stays capped at maxSize", cache.size === 3, cache.size);
     check("oldest entry evicted", cache.get("a") === undefined);
-    check("newest entry present", cache.get("d") === "svg-d");
-    check("middle entry survives", cache.get("b") === "svg-b");
+    check("newest entry present", cache.get("d")?.svg === "svg-d");
+    check("middle entry survives", cache.get("b")?.svg === "svg-b");
 
     cache.clear();
     check("clear() empties the cache", cache.size === 0);
@@ -522,14 +526,14 @@ async function main() {
   console.log("SvgCache: overwriting an existing key never evicts a different entry");
   {
     const cache = new SvgCache(3);
-    cache.put("a", "svg-a");
-    cache.put("b", "svg-b");
-    cache.put("c", "svg-c");
-    cache.put("b", "svg-b-updated"); // key already present, cache already at maxSize
+    cache.put("a", S("svg-a"));
+    cache.put("b", S("svg-b"));
+    cache.put("c", S("svg-c"));
+    cache.put("b", S("svg-b-updated")); // key already present, cache already at maxSize
     check("size stays at maxSize, not shrunk", cache.size === 3, cache.size);
-    check("overwritten key holds the new value", cache.get("b") === "svg-b-updated");
-    check("untouched entry 'a' survives", cache.get("a") === "svg-a");
-    check("untouched entry 'c' survives", cache.get("c") === "svg-c");
+    check("overwritten key holds the new value", cache.get("b")?.svg === "svg-b-updated");
+    check("untouched entry 'a' survives", cache.get("a")?.svg === "svg-a");
+    check("untouched entry 'c' survives", cache.get("c")?.svg === "svg-c");
   }
 
   console.log("SvgCache: total byte budget evicts by size even under the entry-count cap");
@@ -539,24 +543,24 @@ async function main() {
     // diagrams must not be allowed to grow the cache unboundedly just
     // because it stays under the entry-count limit.
     const cache = new SvgCache(10, 100 /* bytes */);
-    cache.put("a", "x".repeat(40));
-    cache.put("b", "x".repeat(40));
+    cache.put("a", S("x".repeat(40)));
+    cache.put("b", S("x".repeat(40)));
     check("two 40-byte entries fit under the 100-byte cap", cache.size === 2, cache.size);
-    cache.put("c", "x".repeat(40)); // pushes total to 120 > 100
+    cache.put("c", S("x".repeat(40))); // pushes total to 120 > 100
     check(
       "adding a third entry evicts the oldest to stay under the byte cap",
       cache.size === 2 && cache.get("a") === undefined && cache.get("b") !== undefined && cache.get("c") !== undefined,
-      `size=${cache.size} a=${cache.get("a")} b=${cache.get("b") !== undefined} c=${cache.get("c") !== undefined}`
+      `size=${cache.size} a=${cache.get("a") !== undefined} b=${cache.get("b") !== undefined} c=${cache.get("c") !== undefined}`
     );
   }
 
   console.log("SvgCache: a single entry larger than the byte budget still gets cached alone");
   {
     const cache = new SvgCache(10, 50 /* bytes */);
-    cache.put("huge", "x".repeat(80));
+    cache.put("huge", S("x".repeat(80)));
     check(
       "oversized single entry is kept (nothing smaller to evict) rather than looping forever",
-      cache.size === 1 && cache.get("huge") === "x".repeat(80)
+      cache.size === 1 && cache.get("huge")?.svg === "x".repeat(80)
     );
   }
 
@@ -565,7 +569,7 @@ async function main() {
     const cache = new SvgCache(8);
     const c = div();
     injectAndCache(
-      `<svg xmlns="${SVG_NS}" width="10" height="10"><rect width="1" height="1"/></svg>`,
+      S(`<svg xmlns="${SVG_NS}" width="10" height="10"><rect width="1" height="1"/></svg>`),
       c,
       cache,
       "goodkey"
@@ -586,7 +590,8 @@ async function main() {
     const c = div();
     let threw = false;
     try {
-      injectAndCache(`<svg xmlns="${SVG_NS}"><rect></svg>`, c, cache, "badkey"); // unclosed <rect>
+      injectAndCache(
+      S(`<svg xmlns="${SVG_NS}"><rect></svg>`), c, cache, "badkey"); // unclosed <rect>
     } catch {
       threw = true;
     }
@@ -600,13 +605,67 @@ async function main() {
     const cache = new SvgCache(8);
     const c = div();
     injectAndCache(
-      `<svg xmlns="${SVG_NS}" width="10" height="10"><rect width="1" height="1"/></svg>`,
+      S(`<svg xmlns="${SVG_NS}" width="10" height="10"><rect width="1" height="1"/></svg>`),
       c,
       cache,
       null
     );
     check("svg still injected with a null key", c.querySelector("svg") !== null);
     check("cache stays empty with a null key", cache.size === 0, cache.size);
+  }
+
+  console.log("injectResult / RenderCache: text results");
+  {
+    const textResult = (text, truncated = false, originalLength = text.length) => ({
+      kind: "text",
+      text,
+      truncated,
+      originalLength,
+    });
+    const c = div();
+    injectResult(textResult("hello\n  world"), c);
+    check("label present", c.querySelector(".ktriz-text-label")?.textContent === "Text output");
+    check("pre holds the text verbatim", c.querySelector("pre.ktriz-text-pre")?.textContent === "hello\n  world");
+    check("no svg", c.querySelector("svg") === null);
+    check("no truncation notice", c.querySelector(".ktriz-text-truncated") === null);
+    check("text class set", c.classList.contains("ktriz-diagram--text"));
+    check("not zoomable", !c.classList.contains("ktriz-diagram--zoomable"));
+    check("role group + aria-label", c.getAttribute("role") === "group" && c.getAttribute("aria-label") === "ktriz text output");
+
+    const xss = '<img src=x onerror=alert(1)><script>alert(2)</script>';
+    const c2 = div();
+    injectResult(textResult(xss), c2);
+    check("no img/script elements", c2.querySelectorAll("img,script").length === 0);
+    check("markup shown literally", c2.querySelector("pre").textContent === xss);
+
+    const c3 = div();
+    injectResult(textResult("x", true, 200 * 1024), c3);
+    check(
+      "truncation notice shown",
+      c3.querySelector(".ktriz-text-truncated")?.textContent ===
+        "Output truncated: showing the first 64 KiB of 200 KiB."
+    );
+
+    const cache = new RenderCache(8);
+    const c4 = div();
+    injectAndCache(textResult("cached text"), c4, cache, "tk");
+    check("text result cached", cache.get("tk")?.kind === "text");
+    const c5 = div();
+    let threw = false;
+    try {
+      injectResult(cache.get("tk"), c5);
+    } catch {
+      threw = true;
+    }
+    check("cache hit re-injects as pre without throwing", !threw && c5.querySelector("pre")?.textContent === "cached text" && c5.querySelector("svg") === null);
+    const c6 = div();
+    injectAndCache(textResult("t"), c6, cache, null);
+    check("null key never caches", cache.size === 1);
+
+    const mixed = new RenderCache(10, 100);
+    mixed.put("t", textResult("x".repeat(60)));
+    mixed.put("s", S("x".repeat(60)));
+    check("mixed entries share the byte budget", mixed.size === 1 && mixed.get("t") === undefined && mixed.get("s")?.kind === "svg", mixed.size);
   }
 
   console.log("cacheKey: deterministic sha256 hex digest");

@@ -31,7 +31,7 @@ println(fm.renderSvg())
 
 No `import` lines are needed — `functionModel { }`, `suField { }` and
 `.renderSvg()` are in scope by default. The `println(…)` on the last line is
-required: a `ktriz` block must *print* the SVG it wants rendered, not just
+required: a `ktriz` block must *print* its result (the SVG to render, or text), not just
 produce it as the script's return value (see Troubleshooting below).
 
 A Su-Field diagram works the same way:
@@ -83,10 +83,16 @@ produces a binary at `ktriz-cli/build/install/ktriz/bin/ktriz`, e.g.
 
 - **`ktriz CLI not found` / `spawn ktriz ENOENT`** — the CLI isn't on your
   `PATH`. Set an absolute path in the plugin settings.
-- **`No SVG in the script output`** — the script ran but never printed the
-  diagram. Add `println(…)` around the last expression
-  (`println(fm.renderSvg())`), not just `fm.renderSvg()` on its own. A script
-  that returns a `String` without printing it is *not* rendered automatically.
+- **Text instead of a diagram** — if the script prints plain text (no `<svg`),
+  the block shows that text in a monospace box labelled "Text output". Output
+  is shown literally, control characters are made visible, and anything beyond
+  64 KiB is cut with a notice. To get a diagram, print the SVG.
+- **`No output from the script`** — the script ran but printed nothing. Add
+  `println(…)` around the last expression (`println(fm.renderSvg())`), not just
+  `fm.renderSvg()` on its own. A script that returns a `String` without
+  printing it is *not* rendered automatically.
+- **`Incomplete SVG in the script output`** — the script printed an `<svg`
+  without a matching `</svg>`. Check that the SVG is printed in full.
 - **`Script failed to compile`** — `line:column` in the message counts from
   the first line of the code block itself, the same numbering your editor
   would show if the block were a standalone `.ktriz.kts` file.

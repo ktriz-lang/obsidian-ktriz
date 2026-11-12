@@ -77,8 +77,9 @@ async function main() {
     const src =
       'val fm = functionModel {\n    val engine = component("Engine")\n    val coolant = component("Coolant")\n    useful(from = coolant, to = engine, verb = "cools")\n}\nprintln(fm.renderSvg())\n';
     try {
-      const svg = await renderViaCli(src, CLI_PATH);
-      check("resolves with a string", typeof svg === "string");
+      const result = await renderViaCli(src, CLI_PATH);
+      check("resolves with kind svg", result.kind === "svg" && typeof result.svg === "string");
+      const svg = result.kind === "svg" ? result.svg : "";
       check("starts with <svg", svg.startsWith("<svg"), svg.slice(0, 60));
       check("ends with </svg>", svg.endsWith("</svg>"));
       check("no XML declaration", !svg.includes("<?xml"));
@@ -92,7 +93,8 @@ async function main() {
     const src =
       'println("debug line")\nval fm = functionModel {\n    val engine = component("Engine")\n    val coolant = component("Coolant")\n    useful(from = coolant, to = engine, verb = "cools")\n}\nprintln(fm.renderSvg())\n';
     try {
-      const svg = await renderViaCli(src, CLI_PATH);
+      const result = await renderViaCli(src, CLI_PATH);
+      const svg = result.kind === "svg" ? result.svg : "";
       check("starts with <svg", svg.startsWith("<svg"));
       check("ends with </svg>", svg.endsWith("</svg>"));
       check("debug line not included in result", !svg.includes("debug line"));
@@ -111,8 +113,8 @@ async function main() {
     } catch (e) {
       check("is KtrizRenderError", isKtrizRenderError(e));
       check(
-        "title is 'No SVG in the script output'",
-        e.title === "No SVG in the script output",
+        "title is 'No output from the script'",
+        e.title === "No output from the script",
         e.title
       );
       check(
@@ -125,6 +127,32 @@ async function main() {
         e.lines.some((l) => l.includes("returns a String but never prints it")),
         JSON.stringify(e.lines)
       );
+    }
+  }
+
+  console.log("Case 3b: plain println -> text result");
+  {
+    try {
+      const r = await renderViaCli('println("hello")\n', CLI_PATH);
+      check("kind is text", r.kind === "text", JSON.stringify(r));
+      check("text is hello", r.kind === "text" && r.text === "hello", JSON.stringify(r));
+    } catch (e) {
+      check("case 3b should not throw", false, e && e.message);
+    }
+  }
+
+  console.log("Case 3c: contradiction model printed as text");
+  {
+    const src =
+      'val pc = physicalContradiction {\n    element("Landing gear")\n    property("Presence")\n    state("present", because = "needed for landing")\n    oppositeState("absent", because = "causes drag in flight")\n}\nprintln(pc)\n';
+    try {
+      const r = await renderViaCli(src, CLI_PATH);
+      check("kind is text", r.kind === "text", JSON.stringify(r));
+    } catch (e) {
+      // DSL syntax of the physicalContradiction block may differ; a compile
+      // error is reported but must be a structured error, not a crash.
+      check("structured error instead of crash", isKtrizRenderError(e), e && e.message);
+      console.log("    note: " + (e && e.title) + " " + JSON.stringify(e && e.lines));
     }
   }
 

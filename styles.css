@@ -112,3 +112,31 @@
 .ktriz-security-note {
   color: var(--text-muted);
 }
+
+/* ── Text output ──────────────────────────────────────────────────────────── */
+
+.ktriz-diagram--text {
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  gap: 0.4em;
+}
+
+.ktriz-text-label {
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+}
+
+.ktriz-text-pre {
+  margin: 0;
+  white-space: pre;
+  overflow: auto;
+  max-height: 32em;
+  user-select: text;
+}
+
+.ktriz-text-truncated {
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+  font-style: italic;
+}

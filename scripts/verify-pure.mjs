@@ -40,7 +40,14 @@ async function main() {
     path.join(os.tmpdir(), `ktriz-verify-pure-${Date.now()}.cjs`),
     __dirname
   );
-  const { extractSvg, parseCliJson, isKtrizRenderError } = require(outFile);
+  const {
+    extractSvg,
+    classifyOutput,
+    sanitizeTextOutput,
+    TEXT_OUTPUT_MAX_CHARS,
+    parseCliJson,
+    isKtrizRenderError,
+  } = require(outFile);
   // toRenderError and filterStderr aren't re-exported by verify-entry.ts (it
   // only re-exports what verify:cli needs); import them straight from the
   // TS source isn't possible from a .mjs script without a second bundle, so
@@ -57,27 +64,96 @@ async function main() {
     );
   }
 
-  console.log("extractSvg: no svg present -> throws with println hint");
+  console.log("classifyOutput: plain text -> kind text");
   {
-    let threw = false;
+    const r = classifyOutput("just some text, no diagram\n");
+    check("kind is text", r.kind === "text", JSON.stringify(r));
+    check("text is trimmed", r.text === "just some text, no diagram", r.text);
+    check("not truncated", r.truncated === false);
+  }
+
+  console.log("classifyOutput: empty / whitespace -> error with println hint");
+  {
+    for (const input of ["", "  \n\t\n"]) {
+      let err;
+      try {
+        classifyOutput(input);
+      } catch (e) {
+        err = e;
+      }
+      check("is a KtrizRenderError", Boolean(err && isKtrizRenderError(err)));
+      check("title is 'No output from the script'", err && err.title === "No output from the script", err && err.title);
+      check("hint mentions println(fm.renderSvg())", err && err.lines.includes("println(fm.renderSvg())"));
+    }
     let err;
     try {
-      extractSvg("just some text, no diagram\n");
+      classifyOutput("", "kotlin.String");
     } catch (e) {
-      threw = true;
       err = e;
     }
-    check("throws", threw);
-    check("is a KtrizRenderError", threw && isKtrizRenderError(err));
     check(
-      "title is 'No SVG in the script output'",
-      threw && err.title === "No SVG in the script output",
-      threw && err.title
+      "kotlin.String sentence is verbatim",
+      Boolean(err && err.lines.includes("Your script returns a String but never prints it — wrap the last expression in println(…).")),
+      err && JSON.stringify(err.lines)
     );
+  }
+
+  console.log("classifyOutput: text before an svg -> kind svg, slice unchanged");
+  {
+    const r = classifyOutput('hello\n<svg xmlns="x"><rect/></svg>\nbye\n');
+    check("kind is svg", r.kind === "svg");
+    check("svg slice exact", r.svg === '<svg xmlns="x"><rect/></svg>', r.svg);
+  }
+
+  console.log("classifyOutput: two svgs -> Multiple diagrams");
+  {
+    let err;
+    try {
+      classifyOutput('<svg xmlns="x"></svg>\n<svg xmlns="x"></svg>\n');
+    } catch (e) {
+      err = e;
+    }
+    check("title", err && err.title === "Multiple diagrams in one script", err && err.title);
+  }
+
+  console.log("classifyOutput: unterminated <svg -> Incomplete SVG");
+  {
+    let err;
+    try {
+      classifyOutput('<svg xmlns="x"><rect/>');
+    } catch (e) {
+      err = e;
+    }
+    check("title", err && err.title === "Incomplete SVG in the script output", err && err.title);
+    check("has 'Printed instead:'", err && err.lines.includes("Printed instead:"));
+  }
+
+  console.log("sanitizeTextOutput: truncation, surrogates, control characters");
+  {
+    const max = TEXT_OUTPUT_MAX_CHARS;
+    let r = sanitizeTextOutput("a".repeat(max + 1));
+    check("truncated flag", r.truncated === true);
+    check("text length is the cap", r.text.length === max, r.text.length);
+    check("originalLength", r.originalLength === max + 1, r.originalLength);
+
+    r = sanitizeTextOutput("a".repeat(max - 1) + "\u{1F600}" + "b");
+    check("surrogate pair not split", r.truncated && r.text.length === max - 1, r.text.length);
+    check("no lone high surrogate", !/[\ud800-\udbff]$/.test(r.text));
+
+    r = sanitizeTextOutput("a".repeat(max));
+    check("exact cap is not truncated", r.truncated === false);
+
+    check("ANSI colour removed", sanitizeTextOutput("\x1b[31mred\x1b[0m").text === "red");
+    check("OSC removed", sanitizeTextOutput("\x1b]0;title\x07x").text === "x");
+    check("BEL made visible", sanitizeTextOutput("a\x07b").text === "a\u2407b");
+    check("DEL made visible", sanitizeTextOutput("a\x7fb").text === "a\u2421b");
+    check("CRLF -> LF", sanitizeTextOutput("a\r\nb\rc").text === "a\nb\nc");
+    check("tab kept", sanitizeTextOutput("a\tb").text === "a\tb");
+    check("bidi override replaced", sanitizeTextOutput("a\u202Eb").text === "a\uFFFDb");
+    check("C1 replaced", sanitizeTextOutput("a\u0085b").text === "a\uFFFDb");
     check(
-      "hint mentions println(fm.renderSvg())",
-      threw && err.lines.includes("println(fm.renderSvg())"),
-      threw && JSON.stringify(err.lines)
+      "trailing blank lines dropped, leading indent kept",
+      sanitizeTextOutput("  indented\n\n\n").text === "  indented"
     );
   }
 
@@ -189,7 +265,7 @@ async function main() {
     );
   }
 
-  console.log("extractSvg: unterminated svg tag -> treated as 'no SVG', not a crash");
+  console.log("extractSvg: unterminated svg tag -> Incomplete SVG error, not a crash");
   {
     let threw = false;
     let err;
@@ -201,8 +277,8 @@ async function main() {
     }
     check("throws", threw);
     check(
-      "reports 'no SVG', not a multi-diagram false positive",
-      threw && err.title === "No SVG in the script output",
+      "reports an incomplete SVG, not a multi-diagram false positive",
+      threw && err.title === "Incomplete SVG in the script output",
       threw && err.title
     );
   }

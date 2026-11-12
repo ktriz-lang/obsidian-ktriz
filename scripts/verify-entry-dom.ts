@@ -3,6 +3,9 @@
 // src/KtrizDomRenderer.ts — not a reimplementation of it.
 export {
   injectSvg,
+  injectResult,
+  injectText,
+  RenderCache,
   injectAndCache,
   renderErrorInto,
   prepareZoomClone,

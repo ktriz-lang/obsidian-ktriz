@@ -170,31 +170,110 @@ export function toRenderError(result: KtrizCliResult): KtrizRenderError {
  * `DOMParser` would otherwise turn into a `parsererror` three call frames
  * away in `injectSvg` instead of a message that names the actual problem.
  *
- * Throws a `KtrizRenderError` when no SVG is present — the single most
- * common first-run mistake is a script whose last line is an expression
- * instead of `println(…)`.
+ * Throws a `KtrizRenderError` when the output is not an SVG (thin wrapper
+ * around `classifyOutput`, kept for the pure-SVG contract).
  */
 export function extractSvg(stdout: string, returnType?: string | null): string {
-  const start = stdout.indexOf("<svg");
-  const end = start < 0 ? -1 : findMatchingSvgEnd(stdout, start);
-  if (start < 0 || end < 0) {
+  const result = classifyOutput(stdout, returnType);
+  if (result.kind !== "svg") {
+    throw new KtrizRenderError("No SVG in the script output", [
+      "The script printed plain text, not an SVG diagram.",
+    ]);
+  }
+  return result.svg;
+}
+
+/** Result of one render: a sanitised-later SVG, or plain text output. */
+export type RenderResult =
+  | { kind: "svg"; svg: string }
+  | { kind: "text"; text: string; truncated: boolean; originalLength: number };
+
+/** Maximum number of UTF-16 code units of text output that is displayed. */
+export const TEXT_OUTPUT_MAX_CHARS = 65_536;
+
+/**
+ * Neutralise script text output before it is shown in a `<pre>`: normalise
+ * line endings, drop ANSI escape sequences, make control and bidi
+ * characters visible/harmless, trim trailing whitespace and cap the length.
+ * The order of the steps matters (ANSI removal must precede the C0 mapping,
+ * otherwise ESC bytes would turn into visible garbage).
+ */
+export function sanitizeTextOutput(raw: string): {
+  text: string;
+  truncated: boolean;
+  originalLength: number;
+} {
+  let t = raw.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  // eslint-disable-next-line no-control-regex
+  t = t.replace(/\x1b\[[0-?]*[ -\/]*[@-~]/g, "");
+  // eslint-disable-next-line no-control-regex
+  t = t.replace(/\x1b\][^\x07\x1b]*(\x07|\x1b\\)/g, "");
+  let out = "";
+  for (let i = 0; i < t.length; i++) {
+    const code = t.charCodeAt(i);
+    if (code === 0x09 || code === 0x0a) {
+      out += t[i];
+    } else if (code < 0x20) {
+      out += String.fromCharCode(0x2400 + code);
+    } else if (code === 0x7f) {
+      out += "\u2421";
+    } else if (
+      (code >= 0x80 && code <= 0x9f) ||
+      (code >= 0x202a && code <= 0x202e) ||
+      (code >= 0x2066 && code <= 0x2069)
+    ) {
+      out += "\uFFFD";
+    } else {
+      out += t[i];
+    }
+  }
+  out = out.trimEnd();
+  const originalLength = out.length;
+  let truncated = false;
+  if (out.length > TEXT_OUTPUT_MAX_CHARS) {
+    let end = TEXT_OUTPUT_MAX_CHARS;
+    const last = out.charCodeAt(end - 1);
+    if (last >= 0xd800 && last <= 0xdbff) end -= 1;
+    out = out.slice(0, end);
+    truncated = true;
+  }
+  return { text: out, truncated, originalLength };
+}
+
+/**
+ * Decide what a successful script's stdout is: empty (error), one balanced
+ * SVG (diagram), an unterminated `<svg` (error) or plain text.
+ */
+export function classifyOutput(stdout: string, returnType?: string | null): RenderResult {
+  if (stdout.trim() === "") {
     const lines = [
-      "The script ran successfully but printed no SVG. A ktriz block must " +
-        "print the rendered diagram itself — the last line is usually:",
+      "The script ran successfully but printed nothing. A ktriz block must " +
+        "print its result — the last line is usually:",
       "println(fm.renderSvg())",
     ];
-    if (returnType === "kotlin.String" && stdout.trim() === "") {
+    if (returnType === "kotlin.String") {
       lines.push(
         "Your script returns a String but never prints it — wrap the last expression in println(…)."
       );
     }
-    if (stdout.trim() !== "") {
-      lines.push("Printed instead:");
-      lines.push(stdout.slice(0, 200));
-    }
-    throw new KtrizRenderError("No SVG in the script output", lines);
+    throw new KtrizRenderError("No output from the script", lines);
   }
+  const start = stdout.indexOf("<svg");
+  if (start >= 0) {
+    const end = findMatchingSvgEnd(stdout, start);
+    if (end < 0) {
+      throw new KtrizRenderError("Incomplete SVG in the script output", [
+        "The script printed an <svg> element without a matching </svg>.",
+        "Printed instead:",
+        stdout.slice(0, 200),
+      ]);
+    }
+    return { kind: "svg", svg: sliceSvg(stdout, start, end) };
+  }
+  return { kind: "text", ...sanitizeTextOutput(stdout) };
+}
 
+function sliceSvg(stdout: string, start: number, end: number): string {
   const nextStart = stdout.indexOf("<svg", end);
   if (nextStart >= 0) {
     throw new KtrizRenderError("Multiple diagrams in one script", [
@@ -205,7 +284,6 @@ export function extractSvg(stdout: string, returnType?: string | null): string {
         "diagrams from the same script.",
     ]);
   }
-
   return stdout.slice(start, end);
 }
 
@@ -313,7 +391,7 @@ export function filterStderr(stderr: string): string {
  * (`O_CREAT|O_EXCL`, refuses to follow a pre-existing symlink or file) as a
  * second layer, independent of the directory's own permissions.
  */
-export async function renderViaCli(source: string, cliPath: string): Promise<string> {
+export async function renderViaCli(source: string, cliPath: string): Promise<RenderResult> {
   if (!Platform.isDesktopApp) {
     throw new KtrizRenderError("Desktop only", [
       "Rendering ktriz diagrams requires the ktriz CLI, which only runs in the desktop app.",
@@ -351,7 +429,7 @@ export async function renderViaCli(source: string, cliPath: string): Promise<str
   // A throw inside the Promise executor still rejects the promise per spec,
   // so `await` below observes it and `finally` still runs.
   try {
-    return await new Promise<string>((resolve, reject) => {
+    return await new Promise<RenderResult>((resolve, reject) => {
       childProcess.execFile(
         cliPath,
         ["run", inFile, "--output", "json"],
@@ -368,7 +446,7 @@ export async function renderViaCli(source: string, cliPath: string): Promise<str
             const result = parseCliJson(stdout);
             if (result) {
               if (result.status === "success") {
-                resolve(extractSvg(result.stdout, result.returnType));
+                resolve(classifyOutput(result.stdout, result.returnType));
               } else {
                 reject(toRenderError(result));
               }

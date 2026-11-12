@@ -4,6 +4,9 @@
 export {
   renderViaCli,
   extractSvg,
+  classifyOutput,
+  sanitizeTextOutput,
+  TEXT_OUTPUT_MAX_CHARS,
   parseCliJson,
   isKtrizRenderError,
 } from "../src/KtrizCliRenderer";

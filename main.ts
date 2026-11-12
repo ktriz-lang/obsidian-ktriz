@@ -4,10 +4,10 @@ import { KtrizSettingsTab } from "./src/KtrizSettingsTab";
 import { renderViaCli } from "./src/KtrizCliRenderer";
 import {
   RenderSlotLimiter,
-  SvgCache,
+  RenderCache,
   cacheKey,
   injectAndCache,
-  injectSvg,
+  injectResult,
   prepareZoomClone,
   renderErrorInto,
 } from "./src/KtrizDomRenderer";
@@ -15,7 +15,7 @@ import {
 // ── Render cache ────────────────────────────────────────────────────────────
 // Keyed by a hash of the source so identical blocks re-render instantly
 // (no spinner) after the first successful render.
-const svgCache = new SvgCache(64);
+const svgCache = new RenderCache(64);
 
 // ── Concurrency limiter ─────────────────────────────────────────────────────
 // See RenderSlotLimiter's doc comment for the measurement behind "3".
@@ -75,8 +75,8 @@ export default class KtrizPlugin extends Plugin {
     const cached = key ? svgCache.get(key) : undefined;
     if (cached !== undefined) {
       try {
-        injectSvg(cached, container);
-        this.wireZoom(container);
+        injectResult(cached, container);
+        if (cached.kind === "svg") this.wireZoom(container);
       } catch (err) {
         renderErrorInto(container, err);
       }
@@ -88,12 +88,12 @@ export default class KtrizPlugin extends Plugin {
     loading.createSpan({ cls: "ktriz-loading-text", text: "Rendering diagram…" });
 
     try {
-      const svg = await renderSlot.run(() => renderViaCli(source, this.settings.cliPath));
+      const result = await renderSlot.run(() => renderViaCli(source, this.settings.cliPath));
       loading.remove();
       // See injectAndCache's doc comment for why inject must happen before
       // (and gate) the cache write.
-      injectAndCache(svg, container, svgCache, key);
-      this.wireZoom(container);
+      injectAndCache(result, container, svgCache, key);
+      if (result.kind === "svg") this.wireZoom(container);
     } catch (err) {
       loading.remove();
       renderErrorInto(container, err);
