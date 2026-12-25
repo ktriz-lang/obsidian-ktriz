@@ -38,7 +38,7 @@ println(fm.renderSvg())
 ```
 ````
 
-No `import` lines are needed — `functionModel { }`, `suField { }` and
+No `import` lines are needed — `functionModel { }`, `suField(…)` and
 `.renderSvg()` are in scope by default. To get a diagram, *print* the SVG with
 `println(…)`. A value that is only returned by the last expression is shown as
 text (see Troubleshooting below).
@@ -47,14 +47,12 @@ A Su-Field diagram works the same way:
 
 ````markdown
 ```ktriz
-val sf = suField {
-    val workpiece = component("Workpiece")
-    val tool = component("Tool")
-    s1(workpiece)
-    s2(tool)
-    field(FieldType.MECHANICAL)
-    quality(SuFieldQuality.INSUFFICIENT)
-}
+val sf = suField(
+    s1 = "Workpiece",
+    s2 = "Tool",
+    field = FieldType.MECHANICAL,
+    quality = ActionQuality.INSUFFICIENT,
+)
 println(sf.renderSvg())
 ```
 ````
@@ -91,7 +89,15 @@ println(sf.renderSvg())
 
 The [kTRIZ CLI](https://github.com/ktriz-lang/kTRIZ) must be installed and
 either on your `PATH`, or pointed at by an absolute path in the plugin
-settings. For a development build:
+settings. The examples above need kTRIZ CLI 0.5.0 or newer (0.5.0 changed the
+DSL; see the migration notes in the
+[kTRIZ changelog](https://github.com/ktriz-lang/kTRIZ/blob/v0.5.0/CHANGELOG.adoc)).
+
+Download `ktriz-0.5.0.zip` from the
+[v0.5.0 release](https://github.com/ktriz-lang/kTRIZ/releases/tag/v0.5.0) and
+unzip it. It needs JDK 21 or newer. The binary is `ktriz-0.5.0/bin/ktriz`.
+
+For a development build instead:
 
 ```bash
 cd /path/to/kTRIZ

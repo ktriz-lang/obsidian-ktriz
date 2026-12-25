@@ -6,6 +6,8 @@ All notable changes to this plugin are listed here. Release tags carry no `v` pr
 
 ### Changed
 
+- README examples use the kTRIZ 0.5.0 DSL (`suField(…)` with named
+  arguments); blocks written that way need kTRIZ CLI 0.5.0 or newer.
 - **Breaking: blocks no longer run when a note is opened.** A block shows its
   code and a **Render diagram** button; **Re-run** runs it again. Results are
   kept for the current session only.

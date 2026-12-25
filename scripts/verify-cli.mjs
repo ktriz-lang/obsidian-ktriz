@@ -186,15 +186,12 @@ async function main() {
   console.log("Case 3c: contradiction model printed as text");
   {
     const src =
-      'val pc = physicalContradiction {\n    element("Landing gear")\n    property("Presence")\n    state("present", because = "needed for landing")\n    oppositeState("absent", because = "causes drag in flight")\n}\nprintln(pc)\n';
+      'val pc = physicalContradiction(\n    element = "Landing gear",\n    property = "Presence",\n    state = "present",\n    stateBecause = "needed for landing",\n    oppositeState = "absent",\n    oppositeStateBecause = "causes drag in flight",\n)\nprintln(pc)\n';
     try {
       const r = await renderViaCli(src, CLI_PATH);
       check("kind is text", r.kind === "text", JSON.stringify(r));
     } catch (e) {
-      // DSL syntax of the physicalContradiction block may differ; a compile
-      // error is reported but must be a structured error, not a crash.
-      check("structured error instead of crash", isKtrizRenderError(e), e && e.message);
-      console.log("    note: " + (e && e.title) + " " + JSON.stringify(e && e.lines));
+      check("case 3c should not throw", false, e && e.message);
     }
   }
 
