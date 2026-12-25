@@ -39,10 +39,12 @@ A Su-Field diagram works the same way:
 ````markdown
 ```ktriz
 val sf = suField {
-    val tool = substance("Tool")
-    val workpiece = substance("Workpiece")
-    val field = field("Mechanical")
-    insufficient(from = field, to = workpiece)
+    val workpiece = component("Workpiece")
+    val tool = component("Tool")
+    s1(workpiece)
+    s2(tool)
+    field(FieldType.MECHANICAL)
+    quality(SuFieldQuality.INSUFFICIENT)
 }
 println(sf.renderSvg())
 ```
@@ -70,8 +72,9 @@ cd /path/to/kTRIZ
 ./gradlew :ktriz-cli:installDist
 ```
 
-produces a binary at `ktriz-cli/build/install/ktriz/bin/ktriz`, e.g.
-`/home/irakli/IdeaProjects/kTRIZ/ktriz-cli/build/install/ktriz/bin/ktriz`.
+produces a binary at `ktriz-cli/build/install/ktriz/bin/ktriz`. For the plugin
+setting, use its absolute path, e.g.
+`/path/to/kTRIZ/ktriz-cli/build/install/ktriz/bin/ktriz`.
 
 ## Settings
 
