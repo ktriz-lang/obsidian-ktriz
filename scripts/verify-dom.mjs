@@ -67,6 +67,8 @@ async function main() {
     cacheKey,
     isKtrizRenderError,
     KtrizRenderError,
+    revealControlChars,
+    naturalSize,
   } = require(outFile);
 
   const SVG_NS = "http://www.w3.org/2000/svg";
@@ -500,7 +502,7 @@ async function main() {
     );
   }
 
-  const S = (svg) => ({ kind: "svg", svg });
+  const S = (svg) => ({ kind: "svg", svg, notices: [] });
 
   console.log("SvgCache: get/put and bounded eviction");
   {
@@ -621,6 +623,8 @@ async function main() {
       text,
       truncated,
       originalLength,
+      origin: "stdout",
+      notices: [],
     });
     const c = div();
     injectResult(textResult("hello\n  world"), c);
@@ -628,9 +632,22 @@ async function main() {
     check("pre holds the text verbatim", c.querySelector("pre.ktriz-text-pre")?.textContent === "hello\n  world");
     check("no svg", c.querySelector("svg") === null);
     check("no truncation notice", c.querySelector(".ktriz-text-truncated") === null);
-    check("text class set", c.classList.contains("ktriz-diagram--text"));
-    check("not zoomable", !c.classList.contains("ktriz-diagram--zoomable"));
-    check("role group + aria-label", c.getAttribute("role") === "group" && c.getAttribute("aria-label") === "ktriz text output");
+    check("text class set on the diagram", c.querySelector(".ktriz-diagram").classList.contains("ktriz-diagram--text"));
+    const pre = c.querySelector("pre.ktriz-text-pre");
+    check(
+      "pre is focusable, grouped and labelled",
+      pre.getAttribute("tabindex") === "0" && pre.getAttribute("role") === "group" &&
+        pre.getAttribute("aria-label") === "Text output" && pre.classList.contains("ktriz-scroll")
+    );
+    check("container carries no second role/label", !c.querySelector(".ktriz-diagram").hasAttribute("role"));
+
+    const rv = div();
+    injectResult({ ...textResult("v"), origin: "returnValue", notices: ["one", "two"] }, rv);
+    check("return value label", rv.querySelector(".ktriz-text-label").textContent === "Return value (not printed)");
+    check("pre label follows", rv.querySelector("pre").getAttribute("aria-label") === "Return value (not printed)");
+    const notices = Array.from(rv.querySelectorAll(".ktriz-notice"));
+    check("notices rendered", notices.map((n) => n.textContent).join() === "one,two");
+    check("notices are outside .ktriz-diagram", notices.every((n) => !n.closest(".ktriz-diagram") && n.parentElement === rv));
 
     const xss = '<img src=x onerror=alert(1)><script>alert(2)</script>';
     const c2 = div();
@@ -666,6 +683,73 @@ async function main() {
     mixed.put("t", textResult("x".repeat(60)));
     mixed.put("s", S("x".repeat(60)));
     check("mixed entries share the byte budget", mixed.size === 1 && mixed.get("t") === undefined && mixed.get("s")?.kind === "svg", mixed.size);
+  }
+
+  console.log("naturalSize and the --ktriz-* variables");
+  {
+    const el = (attrs) => {
+      const s = window.document.createElementNS(SVG_NS, "svg");
+      for (const [k, v] of Object.entries(attrs)) s.setAttribute(k, v);
+      return s;
+    };
+    const size = (attrs) => JSON.stringify(naturalSize(el(attrs)));
+    const is = (name, attrs, width, height) =>
+      check(name, size(attrs) === JSON.stringify({ width, height }), size(attrs));
+    is("numbers", { width: "120", height: "60" }, 120, 60);
+    is("px", { width: "120px", height: "60.5px" }, 120, 60.5);
+    is("100% falls back to viewBox", { width: "100%", height: "100%", viewBox: "0 0 300 150" }, 300, 150);
+    is("viewBox only", { viewBox: "0,0,30,20" }, 30, 20);
+    is("each axis falls back on its own", { width: "50", height: "100%", viewBox: "0 0 30 20" }, 50, 20);
+    is("negative", { width: "-5", height: "-1" }, null, null);
+    is("NaN and zero", { width: "NaN", height: "0" }, null, null);
+    is("huge width is capped", { width: "1e9", height: "10" }, 20000, 10);
+    is("10mm is not a number", { width: "10mm", height: "10mm" }, null, null);
+    is("Infinity from an exponent", { width: "1e999" }, null, null);
+
+    const c = div();
+    injectSvg(`<svg xmlns="${SVG_NS}" width="120" height="60" style="--x:1;width:999px"><rect/></svg>`, c);
+    const s = c.querySelector("svg");
+    check("viewBox added", s.getAttribute("viewBox") === "0 0 120 60");
+    check("sized class", s.classList.contains("ktriz-diagram-svg--sized"));
+    check("--ktriz-w and --ktriz-ar", s.style.getPropertyValue("--ktriz-w") === "120px" && s.style.getPropertyValue("--ktriz-ar") === "2");
+    check("foreign style gone", s.style.getPropertyValue("--x") === "" && s.style.getPropertyValue("width") === "", s.getAttribute("style"));
+    s.style.setProperty("width", "1px");
+    const clone = prepareZoomClone(s);
+    check(
+      "clone keeps only the two variables",
+      clone.style.length === 2 && clone.style.getPropertyValue("--ktriz-w") === "120px" &&
+        clone.style.getPropertyValue("--ktriz-ar") === "2",
+      clone.getAttribute("style")
+    );
+
+    const u = div();
+    injectSvg(`<svg xmlns="${SVG_NS}" width="100%"><rect/></svg>`, u);
+    const us = u.querySelector("svg");
+    check("unknown size: no class, style or viewBox", !us.classList.contains("ktriz-diagram-svg--sized") && !us.getAttribute("style") && !us.hasAttribute("viewBox"));
+  }
+
+  console.log("RenderCache.delete");
+  {
+    const cache = new RenderCache(10, 100);
+    cache.put("a", S("x".repeat(60)));
+    cache.delete("unknown");
+    check("unknown key is ignored", cache.size === 1);
+    cache.delete("a");
+    check("entry removed", cache.size === 0 && cache.get("a") === undefined);
+    cache.put("b", S("x".repeat(60)));
+    cache.put("c", S("x".repeat(40)));
+    check("byte counter was reduced", cache.size === 2, cache.size);
+  }
+
+  console.log("revealControlChars");
+  {
+    for (const [cp, hex] of [[0x202e, "202E"], [0x3164, "3164"], [0xfe0f, "FE0F"], [0xe0101, "E0101"], [0xe0041, "E0041"], [0x0d, "000D"], [0x2028, "2028"], [0x2800, "2800"], [0x00, "0000"]]) {
+      const out = revealControlChars(`a${String.fromCodePoint(cp)}b`);
+      check(`U+${hex} made visible`, out === `a\u2039U+${hex}\u203Ab`, JSON.stringify(out));
+    }
+    const plain = "a\tb\nc \u00e4\u00f6 \u{1F600}";
+    check("tab, LF, umlauts and emoji unchanged", revealControlChars(plain) === plain);
+    check("CRLF shown as LF", revealControlChars("a\r\nb") === "a\nb");
   }
 
   console.log("cacheKey: deterministic sha256 hex digest");

@@ -4,7 +4,7 @@ name: CI
 # triggers on version tags, so without this, `main.js` could ship a type
 # error or a broken sanitisation code path with nothing having checked it
 # since the last tag. `npm test` here is the CI-safe subset (typecheck +
-# the pure-logic and jsdom-backed suites): it deliberately excludes
+# the pure-logic and jsdom-backed suites, verify:block included): it deliberately excludes
 # verify:cli, which needs a real ktriz CLI binary this runner doesn't have.
 on:
   push:
@@ -45,5 +45,5 @@ jobs:
       - name: Audit dependencies
         run: npm run audit:osv
 
-      - name: Typecheck + verify:pure + verify:dom
+      - name: Typecheck + verify:pure + verify:dom + verify:block
         run: npm test

@@ -8,27 +8,52 @@ export const Platform = {
   isDesktopApp: true,
 };
 
+// With a DOM (verify:block, harness) the modal gets real elements and runs
+// onOpen/onClose; without one (verify:cli) it stays an inert placeholder.
 export class Modal {
   constructor(app) {
     this.app = app;
-    this.modalEl = { addClass() {} };
-    this.contentEl = {
-      addClass() {},
-      appendChild() {},
-      empty() {},
-    };
+    if (typeof document !== "undefined") {
+      this.modalEl = document.createElement("div");
+      this.modalEl.className = "modal";
+      this.contentEl = document.createElement("div");
+      this.contentEl.className = "modal-content";
+      this.modalEl.appendChild(this.contentEl);
+    } else {
+      this.modalEl = { addClass() {} };
+      this.contentEl = {
+        addClass() {},
+        appendChild() {},
+        empty() {},
+      };
+    }
   }
-  open() {}
-  close() {}
+  open() {
+    if (typeof document === "undefined") return;
+    document.body.appendChild(this.modalEl);
+    this.onOpen?.();
+  }
+  close() {
+    if (typeof document === "undefined") return;
+    this.onClose?.();
+    this.modalEl.remove();
+  }
 }
 
 export class Plugin {
   constructor(app, manifest) {
     this.app = app;
     this.manifest = manifest;
+    this.processors = [];
+    this.commands = [];
   }
   addSettingTab() {}
-  registerMarkdownCodeBlockProcessor() {}
+  addCommand(command) {
+    this.commands.push(command);
+  }
+  registerMarkdownCodeBlockProcessor(language, handler) {
+    this.processors.push({ language, handler });
+  }
   loadData() {
     return Promise.resolve(null);
   }

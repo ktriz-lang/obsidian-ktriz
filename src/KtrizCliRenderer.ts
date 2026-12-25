@@ -13,7 +13,14 @@ export interface KtrizDiagnostic {
 }
 
 export type KtrizCliResult =
-  | { status: "success"; returnType: string | null; stdout: string }
+  | {
+      status: "success";
+      returnType: string | null;
+      stdout: string;
+      returnValue: string | null;
+      returnValueTruncated: boolean;
+      stdoutTruncated: boolean;
+    }
   | {
       status: "error";
       errorKind: "compilation_error";
@@ -27,6 +34,8 @@ export type KtrizCliResult =
       message: string;
       exceptionClass: string;
       stdout: string;
+      stdoutTruncated?: boolean;
+      messageTruncated?: boolean;
     }
   | { status: "error"; errorKind: "not_evaluated"; code: string; message: string }
   | { status: "error"; errorKind: "source_rejected"; code: string; message: string };
@@ -80,6 +89,9 @@ function toResultShape(value: unknown): KtrizCliResult | null {
       status: "success",
       returnType: typeof obj.returnType === "string" ? obj.returnType : null,
       stdout: typeof obj.stdout === "string" ? obj.stdout : "",
+      returnValue: typeof obj.returnValue === "string" ? obj.returnValue : null,
+      returnValueTruncated: obj.returnValueTruncated === true,
+      stdoutTruncated: obj.stdoutTruncated === true,
     };
   }
   if (obj.status === "error" && typeof obj.errorKind === "string" && VALID_ERROR_KINDS.has(obj.errorKind)) {
@@ -136,9 +148,15 @@ export function toRenderError(result: KtrizCliResult): KtrizRenderError {
     }
     case "runtime_error": {
       const lines = [`${result.exceptionClass}: ${result.message}`];
+      if (result.messageTruncated === true) {
+        lines.push("Message truncated by the ktriz CLI.");
+      }
       if (result.stdout.trim() !== "") {
         lines.push("Output before the failure:");
         lines.push(result.stdout.slice(0, 200));
+      }
+      if (result.stdoutTruncated === true) {
+        lines.push("Output truncated by the ktriz CLI: some output is missing.");
       }
       return new KtrizRenderError("Script threw at runtime", lines, result.code);
     }
@@ -185,8 +203,26 @@ export function extractSvg(stdout: string, returnType?: string | null): string {
 
 /** Result of one render: a sanitised-later SVG, or plain text output. */
 export type RenderResult =
-  | { kind: "svg"; svg: string }
-  | { kind: "text"; text: string; truncated: boolean; originalLength: number };
+  | { kind: "svg"; svg: string; notices: string[] }
+  | {
+      kind: "text";
+      text: string;
+      truncated: boolean;
+      originalLength: number;
+      origin: "stdout" | "returnValue";
+      notices: string[];
+    };
+
+/** The optional `--output json` success fields newer CLIs report. */
+export interface OutputExtras {
+  returnValue?: string | null;
+  returnValueTruncated?: boolean;
+  stdoutTruncated?: boolean;
+}
+
+const NOTICE_STDOUT_TRUNCATED = "Output truncated by the ktriz CLI: some output is missing.";
+const NOTICE_RETURN_VALUE = "To show a diagram, print its SVG, e.g. println(fm.renderSvg()).";
+const NOTICE_RETURN_VALUE_TRUNCATED = "Return value truncated by the ktriz CLI.";
 
 /** Maximum number of UTF-16 code units of text output that is displayed. */
 export const TEXT_OUTPUT_MAX_CHARS = 65_536;
@@ -241,11 +277,25 @@ export function sanitizeTextOutput(raw: string): {
 }
 
 /**
- * Decide what a successful script's stdout is: empty (error), one balanced
- * SVG (diagram), an unterminated `<svg` (error) or plain text.
+ * Decide what a successful script produced. Printed output wins: empty stdout
+ * falls back to the script's return value (shown as text), one balanced SVG
+ * is a diagram, an unterminated `<svg` is an error, anything else is text.
  */
-export function classifyOutput(stdout: string, returnType?: string | null): RenderResult {
+export function classifyOutput(
+  stdout: string,
+  returnType?: string | null,
+  extra?: OutputExtras
+): RenderResult {
+  const stdoutTruncated = extra?.stdoutTruncated === true;
+  const returnValueTruncated = extra?.returnValueTruncated === true;
+
   if (stdout.trim() === "") {
+    const returnValue = extra?.returnValue;
+    if (typeof returnValue === "string" && returnValue.trim() !== "") {
+      const notices = [NOTICE_RETURN_VALUE];
+      if (returnValueTruncated) notices.push(NOTICE_RETURN_VALUE_TRUNCATED);
+      return { kind: "text", ...sanitizeTextOutput(returnValue), origin: "returnValue", notices };
+    }
     const lines = [
       "The script ran successfully but printed nothing. A ktriz block must " +
         "print its result — the last line is usually:",
@@ -256,21 +306,28 @@ export function classifyOutput(stdout: string, returnType?: string | null): Rend
         "Your script returns a String but never prints it — wrap the last expression in println(…)."
       );
     }
+    if (stdoutTruncated || returnValueTruncated) {
+      lines.push("The ktriz CLI truncated the output, so nothing can be shown.");
+    }
     throw new KtrizRenderError("No output from the script", lines);
   }
+
+  const notices = stdoutTruncated ? [NOTICE_STDOUT_TRUNCATED] : [];
   const start = stdout.indexOf("<svg");
   if (start >= 0) {
     const end = findMatchingSvgEnd(stdout, start);
     if (end < 0) {
       throw new KtrizRenderError("Incomplete SVG in the script output", [
-        "The script printed an <svg> element without a matching </svg>.",
+        stdoutTruncated
+          ? "The ktriz CLI truncated the output before the closing </svg>. Print less in this script."
+          : "The script printed an <svg> element without a matching </svg>.",
         "Printed instead:",
         stdout.slice(0, 200),
       ]);
     }
-    return { kind: "svg", svg: sliceSvg(stdout, start, end) };
+    return { kind: "svg", svg: sliceSvg(stdout, start, end), notices };
   }
-  return { kind: "text", ...sanitizeTextOutput(stdout) };
+  return { kind: "text", ...sanitizeTextOutput(stdout), origin: "stdout", notices };
 }
 
 function sliceSvg(stdout: string, start: number, end: number): string {
@@ -446,7 +503,7 @@ export async function renderViaCli(source: string, cliPath: string): Promise<Ren
             const result = parseCliJson(stdout);
             if (result) {
               if (result.status === "success") {
-                resolve(classifyOutput(result.stdout, result.returnType));
+                resolve(classifyOutput(result.stdout, result.returnType, result));
               } else {
                 reject(toRenderError(result));
               }

@@ -69,6 +69,40 @@ function attributeValueUsesOnlyAllowedCssFunctions(value: string): boolean {
   return true;
 }
 
+/** Widest natural width that is honoured, in CSS pixels. */
+const MAX_NATURAL_WIDTH = 20_000;
+
+/** A plain number with an optional `px` — no `%`, `mm` or other units. */
+const SVG_LENGTH_RE = /^\s*((?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)(?:px)?\s*$/;
+
+function positive(n: number): number | null {
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+/** The numeric `width`/`height` attributes of `svg`, `null` where unusable. */
+function attributeSize(svg: Element): { width: number | null; height: number | null } {
+  const read = (name: string): number | null => {
+    const match = SVG_LENGTH_RE.exec(svg.getAttribute(name) ?? "");
+    return match ? positive(Number(match[1])) : null;
+  };
+  return { width: read("width"), height: read("height") };
+}
+
+/**
+ * The size the SVG was drawn for: `width`/`height`, each axis falling back to
+ * the `viewBox` on its own. The width is capped.
+ */
+export function naturalSize(svg: Element): { width: number | null; height: number | null } {
+  const box = (svg.getAttribute("viewBox") ?? "").trim().split(/[\s,]+/).map(Number);
+  const fromBox = (index: number): number | null => (box.length === 4 ? positive(box[index]) : null);
+  const attr = attributeSize(svg);
+  const width = attr.width ?? fromBox(2);
+  return {
+    width: width === null ? null : Math.min(width, MAX_NATURAL_WIDTH),
+    height: attr.height ?? fromBox(3),
+  };
+}
+
 /**
  * Inject a parsed SVG element into a container element.
  *
@@ -87,7 +121,8 @@ function attributeValueUsesOnlyAllowedCssFunctions(value: string): boolean {
  * place: parsing full CSS correctly (including `@import` and `url(...)`
  * buried in nested selectors) is its own project, and a stylesheet is never
  * load-bearing for a kTRIZ-generated diagram's presentation. Removes static
- * width/height attributes so the SVG scales to container width via CSS.
+ * width/height attributes so the SVG scales via CSS, and hands the natural
+ * size to the stylesheet as `--ktriz-w` / `--ktriz-ar`.
  *
  * Throws if the SVG string is unparseable.
  */
@@ -182,10 +217,23 @@ export function injectSvg(svg: string, container: HTMLElement): void {
     }
   });
   const svgEl = svgDoc.documentElement as unknown as SVGElement;
+  // Read the size only now, after sanitising, and before it is removed below.
+  const attr = attributeSize(svgEl);
+  const { width, height } = naturalSize(svgEl);
+  if (!svgEl.hasAttribute("viewBox") && attr.width !== null && attr.height !== null) {
+    svgEl.setAttribute("viewBox", `0 0 ${attr.width} ${attr.height}`);
+  }
   container.appendChild(svgEl);
   svgEl.removeAttribute("width");
   svgEl.removeAttribute("height");
   svgEl.classList.add("ktriz-diagram-svg");
+  // Only numbers computed here are written, never the attribute text.
+  if (width !== null) {
+    svgEl.classList.add("ktriz-diagram-svg--sized");
+    svgEl.style.setProperty("--ktriz-w", `${width}px`);
+    const ratio = height === null ? null : positive(width / height);
+    if (ratio !== null) svgEl.style.setProperty("--ktriz-ar", String(ratio));
+  }
 }
 
 /** Render a `KtrizRenderError` (or any other thrown value) into `container`. */
@@ -211,14 +259,18 @@ export function renderErrorInto(container: HTMLElement, err: unknown): void {
  *
  * Clones from the already-sanitised DOM node `injectSvg` produced — never
  * re-parses the raw SVG string — so the sanitisation in `injectSvg` is not
- * bypassable via a second parse path. Strips the inline sizing so the clone
- * scales to the modal instead of keeping the inline diagram's fixed size.
+ * bypassable via a second parse path. Strips the inline sizing and style, then
+ * carries over only the two natural-size variables the modal CSS needs.
  */
 export function prepareZoomClone(svgEl: SVGElement): SVGElement {
   const clone = svgEl.cloneNode(true) as SVGElement;
   clone.removeAttribute("width");
   clone.removeAttribute("height");
   clone.removeAttribute("style");
+  for (const name of ["--ktriz-w", "--ktriz-ar"]) {
+    const value = svgEl.style.getPropertyValue(name);
+    if (value) clone.style.setProperty(name, value);
+  }
   return clone;
 }
 
@@ -300,6 +352,13 @@ export class RenderCache {
     if (oldestValue !== undefined) this.bytes -= entryBytes(oldestValue);
   }
 
+  delete(key: string): void {
+    const previous = this.map.get(key);
+    if (previous === undefined) return;
+    this.map.delete(key);
+    this.bytes -= entryBytes(previous);
+  }
+
   clear(): void {
     this.map.clear();
     this.bytes = 0;
@@ -318,10 +377,12 @@ export function injectText(
   container: HTMLElement
 ): void {
   container.addClass("ktriz-diagram--text");
-  container.setAttribute("role", "group");
-  container.setAttribute("aria-label", "ktriz text output");
-  container.createDiv({ cls: "ktriz-text-label", text: "Text output" });
-  container.createEl("pre", { cls: "ktriz-text-pre", text: result.text });
+  const label = result.origin === "returnValue" ? "Return value (not printed)" : "Text output";
+  container.createDiv({ cls: "ktriz-text-label", text: label });
+  const pre = container.createEl("pre", { cls: ["ktriz-text-pre", "ktriz-scroll"], text: result.text });
+  pre.setAttribute("tabindex", "0");
+  pre.setAttribute("role", "group");
+  pre.setAttribute("aria-label", label);
   if (result.truncated) {
     container.createDiv({
       cls: "ktriz-text-truncated",
@@ -330,10 +391,18 @@ export function injectText(
   }
 }
 
-/** The single place that turns a render result (fresh or cached) into DOM. */
-export function injectResult(result: RenderResult, container: HTMLElement): void {
-  if (result.kind === "svg") injectSvg(result.svg, container);
-  else injectText(result, container);
+/**
+ * The single place that turns a render result (fresh or cached) into DOM: a
+ * `.ktriz-diagram` in `host`, followed by the result's notices. The notices
+ * stay outside the diagram so they never scroll out of view.
+ */
+export function injectResult(result: RenderResult, host: HTMLElement): void {
+  const diagram = host.createDiv({ cls: "ktriz-diagram" });
+  if (result.kind === "svg") injectSvg(result.svg, diagram);
+  else injectText(result, diagram);
+  for (const notice of result.notices) {
+    host.createDiv({ cls: "ktriz-notice", text: notice });
+  }
 }
 
 /**

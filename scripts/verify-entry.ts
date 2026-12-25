@@ -8,5 +8,6 @@ export {
   sanitizeTextOutput,
   TEXT_OUTPUT_MAX_CHARS,
   parseCliJson,
+  toRenderError,
   isKtrizRenderError,
 } from "../src/KtrizCliRenderer";

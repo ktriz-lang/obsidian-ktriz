@@ -6,6 +6,7 @@
 //
 // Run with: npm run verify:cli
 // Override the CLI binary with: KTRIZ_CLI=/path/to/ktriz npm run verify:cli
+// Against a CLI that predates `returnValue`, add KTRIZ_CLI_OLD=1.
 
 import { createRequire } from "module";
 import { fileURLToPath } from "url";
@@ -20,7 +21,8 @@ const require = createRequire(import.meta.url);
 
 const CLI_PATH =
   process.env.KTRIZ_CLI ||
-  "/home/irakli/IdeaProjects/kTRIZ/ktriz-cli/build/install/ktriz/bin/ktriz";
+  path.join(os.homedir(), "IdeaProjects/kTRIZ/ktriz-cli/build/install/ktriz/bin/ktriz");
+const OLD_CLI = process.env.KTRIZ_CLI_OLD === "1";
 
 let passed = 0;
 let failed = 0;
@@ -107,26 +109,66 @@ async function main() {
   {
     const src =
       'val fm = functionModel {\n    val engine = component("Engine")\n    val coolant = component("Coolant")\n    useful(from = coolant, to = engine, verb = "cools")\n}\nfm.renderSvg()\n';
-    try {
-      await renderViaCli(src, CLI_PATH);
-      check("case 3 should throw", false);
-    } catch (e) {
-      check("is KtrizRenderError", isKtrizRenderError(e));
-      check(
-        "title is 'No output from the script'",
-        e.title === "No output from the script",
-        e.title
-      );
-      check(
-        "lines[1] is the println hint",
-        e.lines[1] === "println(fm.renderSvg())",
-        JSON.stringify(e.lines)
-      );
-      check(
-        "kotlin.String hint present",
-        e.lines.some((l) => l.includes("returns a String but never prints it")),
-        JSON.stringify(e.lines)
-      );
+    if (OLD_CLI) {
+      try {
+        await renderViaCli(src, CLI_PATH);
+        check("case 3 should throw", false);
+      } catch (e) {
+        check("is KtrizRenderError", isKtrizRenderError(e));
+        check("title is 'No output from the script'", e.title === "No output from the script", e.title);
+        check("lines[1] is the println hint", e.lines[1] === "println(fm.renderSvg())", JSON.stringify(e.lines));
+        check(
+          "kotlin.String hint present",
+          e.lines.some((l) => l.includes("returns a String but never prints it")),
+          JSON.stringify(e.lines)
+        );
+      }
+    } else {
+      try {
+        const r = await renderViaCli(src, CLI_PATH);
+        check("return value shown as text", r.kind === "text" && r.origin === "returnValue", JSON.stringify(r).slice(0, 200));
+        check("text is the returned SVG source", r.kind === "text" && r.text.includes("<svg"));
+        check("println notice", r.notices[0] === "To show a diagram, print its SVG, e.g. println(fm.renderSvg()).", JSON.stringify(r.notices));
+      } catch (e) {
+        check("case 3 should not throw", false, e && e.message);
+      }
+    }
+  }
+
+  if (!OLD_CLI) {
+    console.log("Case 3d: a model as the last expression");
+    {
+      const src =
+        'val fm = functionModel {\n    val engine = component("Engine")\n    val coolant = component("Coolant")\n    useful(from = coolant, to = engine, verb = "cools")\n}\nfm\n';
+      try {
+        const r = await renderViaCli(src, CLI_PATH);
+        check("model shown as text", r.kind === "text" && r.origin === "returnValue" && r.text.length > 0, JSON.stringify(r).slice(0, 200));
+      } catch (e) {
+        check("case 3d should not throw", false, e && e.message);
+      }
+    }
+
+    console.log("Case 3e: exitProcess(0) is a structured error");
+    {
+      try {
+        const r = await renderViaCli('import kotlin.system.exitProcess\nexitProcess(0)\n', CLI_PATH);
+        check("case 3e should throw", false, JSON.stringify(r));
+      } catch (e) {
+        check("structured error", isKtrizRenderError(e) && e.lines.length > 0, e && e.message);
+        console.log("    note: " + (e && e.title) + " " + JSON.stringify(e && e.lines));
+      }
+    }
+
+    console.log("Case 3f: more than 6 MiB on stdout");
+    {
+      try {
+        const r = await renderViaCli('repeat(70_000) { println("x".repeat(100)) }\n', CLI_PATH);
+        check("text result", r.kind === "text", r.kind);
+        check("truncation notice from the CLI", r.notices.includes("Output truncated by the ktriz CLI: some output is missing."), JSON.stringify(r.notices));
+        check("display cap applies too", r.truncated === true);
+      } catch (e) {
+        check("case 3f should not throw", false, e && e.message);
+      }
     }
   }
 

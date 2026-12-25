@@ -2,35 +2,23 @@ import { App, Modal, Plugin } from "obsidian";
 import { KtrizSettings, DEFAULT_SETTINGS } from "./src/KtrizSettings";
 import { KtrizSettingsTab } from "./src/KtrizSettingsTab";
 import { renderViaCli } from "./src/KtrizCliRenderer";
-import {
-  RenderSlotLimiter,
-  RenderCache,
-  cacheKey,
-  injectAndCache,
-  injectResult,
-  prepareZoomClone,
-  renderErrorInto,
-} from "./src/KtrizDomRenderer";
-
-// ── Render cache ────────────────────────────────────────────────────────────
-// Keyed by a hash of the source so identical blocks re-render instantly
-// (no spinner) after the first successful render.
-const svgCache = new RenderCache(64);
-
-// ── Concurrency limiter ─────────────────────────────────────────────────────
-// See RenderSlotLimiter's doc comment for the measurement behind "3".
-const renderSlot = new RenderSlotLimiter(3);
+import { KtrizBlockRunner } from "./src/KtrizBlock";
+import { prepareZoomClone } from "./src/KtrizDomRenderer";
 
 /**
  * Lightbox modal that displays a ktriz diagram SVG at full width.
  *
- * Opens when the user clicks on any rendered diagram. Obsidian's Modal base
- * class handles Escape-to-close and click-on-backdrop-to-close.
+ * Opens from a block's "Enlarge" button or a click on the diagram. Obsidian's
+ * Modal base class handles Escape-to-close and click-on-backdrop-to-close.
  */
-class KtrizZoomModal extends Modal {
+export class KtrizZoomModal extends Modal {
   private readonly svgClone: SVGElement;
 
-  constructor(app: App, svgEl: SVGElement) {
+  constructor(
+    app: App,
+    svgEl: SVGElement,
+    private readonly opener: HTMLElement
+  ) {
     super(app);
     this.svgClone = prepareZoomClone(svgEl);
   }
@@ -38,75 +26,47 @@ class KtrizZoomModal extends Modal {
   onOpen(): void {
     this.modalEl.addClass("ktriz-zoom-modal");
     this.contentEl.addClass("ktriz-zoom-content");
+    this.contentEl.addClass("ktriz-scroll");
+    this.contentEl.setAttribute("tabindex", "0");
+    this.contentEl.setAttribute("role", "group");
+    this.contentEl.setAttribute("aria-label", "Enlarged diagram");
     this.contentEl.appendChild(this.svgClone);
+    this.contentEl.focus();
   }
 
   onClose(): void {
     this.contentEl.empty();
+    const restore = () => {
+      if (this.opener.isConnected) this.opener.focus();
+    };
+    restore();
+    // Obsidian may move focus itself after onClose returns.
+    this.opener.ownerDocument.defaultView?.setTimeout(restore, 0);
   }
 }
 
 export default class KtrizPlugin extends Plugin {
   settings!: KtrizSettings;
+  private runner!: KtrizBlockRunner;
 
   async onload(): Promise<void> {
     await this.loadSettings();
     this.addSettingTab(new KtrizSettingsTab(this.app, this));
 
-    this.registerMarkdownCodeBlockProcessor("ktriz", async (source, el) => {
-      await this.renderBlock(source, el);
+    this.runner = new KtrizBlockRunner({
+      run: renderViaCli,
+      cliPath: () => this.settings.cliPath,
+      openZoom: (svg, opener) => new KtrizZoomModal(this.app, svg, opener).open(),
+    });
+    // Deliberately not async: a cached result must be in the DOM when this
+    // returns, otherwise it is missing from the PDF export.
+    this.registerMarkdownCodeBlockProcessor("ktriz", (source, el) => {
+      this.runner.mount(source, el);
     });
   }
 
   onunload(): void {
-    svgCache.clear();
-  }
-
-  private async renderBlock(source: string, el: HTMLElement): Promise<void> {
-    // Not `source.trim()` here — the whole `source` string, unmodified, is
-    // what gets written to the temp file the CLI compiles. Trimming it
-    // would shift every 1-based line/column the CLI reports for compile
-    // errors.
-    if (source.trim().length === 0) return;
-
-    const container = el.createDiv({ cls: "ktriz-diagram" });
-
-    const key = cacheKey(source);
-    const cached = key ? svgCache.get(key) : undefined;
-    if (cached !== undefined) {
-      try {
-        injectResult(cached, container);
-        if (cached.kind === "svg") this.wireZoom(container);
-      } catch (err) {
-        renderErrorInto(container, err);
-      }
-      return;
-    }
-
-    const loading = container.createDiv({ cls: "ktriz-loading" });
-    loading.createDiv({ cls: "ktriz-spinner" });
-    loading.createSpan({ cls: "ktriz-loading-text", text: "Rendering diagram…" });
-
-    try {
-      const result = await renderSlot.run(() => renderViaCli(source, this.settings.cliPath));
-      loading.remove();
-      // See injectAndCache's doc comment for why inject must happen before
-      // (and gate) the cache write.
-      injectAndCache(result, container, svgCache, key);
-      if (result.kind === "svg") this.wireZoom(container);
-    } catch (err) {
-      loading.remove();
-      renderErrorInto(container, err);
-    }
-  }
-
-  private wireZoom(container: HTMLElement): void {
-    const svgEl = container.querySelector<SVGElement>("svg");
-    if (!svgEl) return;
-    container.addClass("ktriz-diagram--zoomable");
-    container.addEventListener("click", () => {
-      new KtrizZoomModal(this.app, svgEl).open();
-    });
+    this.runner.dispose();
   }
 
   async loadSettings(): Promise<void> {
@@ -120,7 +80,7 @@ export default class KtrizPlugin extends Plugin {
   async saveSettings(): Promise<void> {
     await this.saveData(this.settings);
     // The user may have just pointed cliPath at a different/newer CLI —
-    // stale cached SVGs from the old renderer must not linger.
-    svgCache.clear();
+    // stale cached results from the old one must not linger.
+    this.runner.clear();
   }
 }

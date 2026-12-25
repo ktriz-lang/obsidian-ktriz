@@ -35,3 +35,21 @@ export async function buildEntry(entryFile, outFile, stubDir = import.meta.dirna
   });
   return outFile;
 }
+
+/**
+ * Like `buildEntry`, but as a browser script for the harness. There,
+ * `eval("require")` fails, so the plugin code takes its no-Node fallbacks.
+ */
+export async function buildBrowserEntry(entryFile, outFile, stubDir = import.meta.dirname) {
+  await esbuild.build({
+    entryPoints: [entryFile],
+    bundle: true,
+    format: "iife",
+    platform: "browser",
+    target: "es2018",
+    outfile: outFile,
+    plugins: [obsidianStubPlugin(stubDir)],
+    logLevel: "silent",
+  });
+  return outFile;
+}

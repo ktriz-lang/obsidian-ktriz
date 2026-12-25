@@ -47,12 +47,8 @@ async function main() {
     TEXT_OUTPUT_MAX_CHARS,
     parseCliJson,
     isKtrizRenderError,
+    toRenderError,
   } = require(outFile);
-  // toRenderError and filterStderr aren't re-exported by verify-entry.ts (it
-  // only re-exports what verify:cli needs); import them straight from the
-  // TS source isn't possible from a .mjs script without a second bundle, so
-  // this script sticks to what's already exported plus extractSvg/
-  // parseCliJson, which cover the two findings this suite exists for.
 
   console.log("extractSvg: single diagram, happy path");
   {
@@ -315,6 +311,72 @@ async function main() {
   {
     const result = parseCliJson("nothing but plain text\nacross several lines\n");
     check("returns null", result === null, JSON.stringify(result));
+  }
+
+  console.log("classifyOutput: return value and truncation (spec table)");
+  {
+    const HINT = "To show a diagram, print its SVG, e.g. println(fm.renderSvg()).";
+    const CUT = "Output truncated by the ktriz CLI: some output is missing.";
+    const errOf = (fn) => {
+      try {
+        fn();
+      } catch (e) {
+        return e;
+      }
+      return undefined;
+    };
+
+    let r = classifyOutput("printed\n", null, { returnValue: "ignored", stdoutTruncated: false });
+    check("stdout wins over returnValue", r.text === "printed" && r.origin === "stdout" && r.notices.length === 0, JSON.stringify(r));
+    r = classifyOutput("printed\n", null, { stdoutTruncated: true });
+    check("truncated stdout text gets a notice", r.notices.length === 1 && r.notices[0] === CUT);
+    r = classifyOutput('<svg xmlns="x"></svg>', null, { stdoutTruncated: true });
+    check("truncated stdout with complete svg gets a notice", r.kind === "svg" && r.notices[0] === CUT);
+
+    let e = errOf(() => classifyOutput('<svg xmlns="x"><rect/>', null, { stdoutTruncated: true }));
+    check(
+      "incomplete + truncated: first line replaced",
+      e && e.title === "Incomplete SVG in the script output" &&
+        e.lines[0] === "The ktriz CLI truncated the output before the closing </svg>. Print less in this script.",
+      e && JSON.stringify(e.lines)
+    );
+
+    r = classifyOutput("  \n\t", "x", { returnValue: "FunctionModel(a)" });
+    check("whitespace stdout + returnValue -> text", r.kind === "text" && r.origin === "returnValue" && r.text === "FunctionModel(a)");
+    check("println hint always present", r.notices.length === 1 && r.notices[0] === HINT, JSON.stringify(r.notices));
+    r = classifyOutput("", null, { returnValue: "a\u202Eb", returnValueTruncated: true });
+    check("returnValue is sanitised", r.text === "a\uFFFDb", r.text);
+    check("truncated returnValue adds second notice", r.notices[1] === "Return value truncated by the ktriz CLI.");
+    r = classifyOutput("", null, { returnValue: '<svg xmlns="x"></svg>' });
+    check("returned svg is shown as text", r.kind === "text");
+
+    const NOTHING = "The ktriz CLI truncated the output, so nothing can be shown.";
+    for (const extra of [{ stdoutTruncated: true }, { returnValue: null, returnValueTruncated: true }]) {
+      e = errOf(() => classifyOutput("", null, extra));
+      check("empty + truncated: extra line", e && e.title === "No output from the script" && e.lines.includes(NOTHING), e && JSON.stringify(e.lines));
+    }
+    for (const extra of [undefined, { returnValue: null }, { returnValue: "" }, { returnValue: "   " }]) {
+      e = errOf(() => classifyOutput("", null, extra));
+      check(`empty (${JSON.stringify(extra)}): unchanged error`, e && e.title === "No output from the script" && !e.lines.includes(NOTHING));
+    }
+  }
+
+  console.log("parseCliJson: old JSON, wrong types");
+  {
+    let r = parseCliJson('{"status":"success","returnType":null,"stdout":""}');
+    check("old JSON gets safe defaults", r.returnValue === null && r.returnValueTruncated === false && r.stdoutTruncated === false);
+    r = parseCliJson('{"status":"success","stdout":"","returnValue":5,"returnValueTruncated":1,"stdoutTruncated":"true"}');
+    check("wrong types are ignored", r.returnValue === null && r.returnValueTruncated === false && r.stdoutTruncated === false, JSON.stringify(r));
+  }
+
+  console.log("toRenderError: truncated runtime error");
+  {
+    const base = { status: "error", errorKind: "runtime_error", code: "KTRIZ-S-002", message: "m", exceptionClass: "E", stdout: "o" };
+    let e = toRenderError({ ...base, messageTruncated: true, stdoutTruncated: true });
+    check("message line", e.lines[1] === "Message truncated by the ktriz CLI.", JSON.stringify(e.lines));
+    check("output line", e.lines[e.lines.length - 1] === "Output truncated by the ktriz CLI: some output is missing.");
+    e = toRenderError({ ...base, messageTruncated: "true", stdoutTruncated: 1 });
+    check("only strict true counts", e.lines.length === 3, JSON.stringify(e.lines));
   }
 
   try {

@@ -3,6 +3,7 @@
 // src/KtrizDomRenderer.ts — not a reimplementation of it.
 export {
   injectSvg,
+  naturalSize,
   injectResult,
   injectText,
   RenderCache,
@@ -13,4 +14,5 @@ export {
   RenderSlotLimiter,
   cacheKey,
 } from "../src/KtrizDomRenderer";
+export { revealControlChars } from "../src/revealControlChars";
 export { isKtrizRenderError, KtrizRenderError } from "../src/KtrizCliRenderer";

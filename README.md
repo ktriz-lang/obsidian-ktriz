@@ -9,12 +9,21 @@ does the same for [kUML](https://kuml.dev) diagrams.
 
 > [!warning] No sandbox
 > `ktriz` code blocks are arbitrary Kotlin scripts. They run with your full
-> user privileges — there is no sandbox — the moment a note containing one is
-> opened in Reading View or Live Preview. Only open notes from sources you
-> trust, the same way you would run a `build.gradle.kts` you didn't write
-> yourself. This matches the kTRIZ CLI's own warning: *"A `*.ktriz.kts`
-> script is arbitrary Kotlin and runs with the full rights of the invoking
-> user. There is no sandbox."*
+> user privileges — there is no sandbox. A block runs only when you press
+> **Render diagram** or **Re-run**; opening, scrolling or exporting a note
+> starts nothing. Read the code before you run it, the same way you would a
+> `build.gradle.kts` you didn't write yourself. This matches the kTRIZ CLI's
+> own warning: *"A `*.ktriz.kts` script is arbitrary Kotlin and runs with the
+> full rights of the invoking user. There is no sandbox."*
+>
+> A vault you did not set up yourself can bring its own CLI path (stored in the
+> plugin's `data.json`), and that program is what a click runs. A path other
+> than `ktriz` is shown above the button before the first run; check it.
+>
+> HTML in a note can style, cover or hide parts of a block, including the
+> button, so that a click looks like something else. The plugin cannot fully
+> prevent this: keep treating notes you did not write with caution. A block
+> inside a `<label>` element does not run at all.
 
 ## Example
 
@@ -30,9 +39,9 @@ println(fm.renderSvg())
 ````
 
 No `import` lines are needed — `functionModel { }`, `suField { }` and
-`.renderSvg()` are in scope by default. The `println(…)` on the last line is
-required: a `ktriz` block must *print* its result (the SVG to render, or text), not just
-produce it as the script's return value (see Troubleshooting below).
+`.renderSvg()` are in scope by default. To get a diagram, *print* the SVG with
+`println(…)`. A value that is only returned by the last expression is shown as
+text (see Troubleshooting below).
 
 A Su-Field diagram works the same way:
 
@@ -49,6 +58,23 @@ val sf = suField {
 println(sf.renderSvg())
 ```
 ````
+
+## Using a block
+
+- A block first shows its code and a **Render diagram** button. **Re-run**
+  runs it again; the old result stays until the new one is there.
+- Results are kept for the current session only (in memory). After a restart, a
+  plugin reload, a settings change or an edit to the code, press the button
+  again.
+- A diagram is never shown wider than it was drawn. A wide one shrinks to 75 %
+  of its width (at most 2000 px minimum width), then scrolls.
+- **Enlarge** (or a click on the diagram) opens it in a window at no less than
+  its natural width; small diagrams grow. Escape or a click outside closes it.
+- Keyboard: use Reading view. In Live Preview, Tab belongs to the editor, so
+  the buttons may not be reachable.
+- Invisible and reordering characters in the code are shown as `‹U+XXXX›` in the
+  code view. The CLI receives the code unchanged.
+- PDF export contains a result only for blocks you have run in this session.
 
 ## Installation
 
@@ -76,6 +102,14 @@ produces a binary at `ktriz-cli/build/install/ktriz/bin/ktriz`. For the plugin
 setting, use its absolute path, e.g.
 `/path/to/kTRIZ/ktriz-cli/build/install/ktriz/bin/ktriz`.
 
+## Development
+
+`npm test` runs the type check and the pure, DOM and block checks
+(`verify:block` proves that nothing runs without a click). `npm run verify:cli`
+needs a built kTRIZ CLI (`KTRIZ_CLI=…`). `npm run harness` renders the block in
+a local Chromium, takes screenshots and measures contrast, target sizes, focus
+rings, widths and keyboard scrolling; it is not part of `npm test`.
+
 ## Settings
 
 | Setting | Default | Description |
@@ -87,15 +121,18 @@ setting, use its absolute path, e.g.
 - **`ktriz CLI not found` / `spawn ktriz ENOENT`** — the CLI isn't on your
   `PATH`. Set an absolute path in the plugin settings.
 - **Text instead of a diagram** — if the script prints plain text (no `<svg`),
-  the block shows that text in a monospace box labelled "Text output". Output
-  is shown literally, control characters are made visible, and anything beyond
-  64 KiB is cut with a notice. To get a diagram, print the SVG.
-- **`No output from the script`** — the script ran but printed nothing. Add
-  `println(…)` around the last expression (`println(fm.renderSvg())`), not just
-  `fm.renderSvg()` on its own. A script that returns a `String` without
-  printing it is *not* rendered automatically.
+  the block shows it in a monospace box labelled "Text output". If it prints
+  nothing but its last expression has a value, that value is shown, labelled
+  "Return value (not printed)", even if it is SVG source. Text is shown
+  literally, control characters are made visible, and anything beyond 64 KiB is
+  cut with a notice. To get a diagram, print the SVG:
+  `println(fm.renderSvg())`.
+- **`No output from the script`** — the script printed nothing and returned no
+  value to show. Older kTRIZ CLIs do not report return values at all, so with
+  them `fm.renderSvg()` without `println(…)` ends up here.
 - **`Incomplete SVG in the script output`** — the script printed an `<svg`
-  without a matching `</svg>`. Check that the SVG is printed in full.
+  without a matching `</svg>`, or the CLI truncated a very long output before
+  the end (the message says which).
 - **`Script failed to compile`** — `line:column` in the message counts from
   the first line of the code block itself, the same numbering your editor
   would show if the block were a standalone `.ktriz.kts` file.
@@ -103,18 +140,18 @@ setting, use its absolute path, e.g.
   diagram. If you want to compare two models (e.g. a before/after
   function model), put each `println(…renderSvg())` in its own ```ktriz
   block rather than printing both from the same script.
-- The first render of a block after opening Obsidian takes roughly 2–3.5
-  seconds (JVM startup). Identical blocks render instantly afterwards from an
-  in-memory cache, with no spinner.
-- At most 3 diagrams render concurrently; additional blocks queue and wait
-  for a free slot rather than spawning unbounded JVM processes.
+- A run takes roughly 2–3.5 seconds (JVM startup). An identical block that was
+  already run in this session shows its result at once.
+- At most 3 runs are active at a time; further clicks queue and wait for a free
+  slot rather than spawning unbounded JVM processes. A run that is already
+  active is not stopped when the plugin is disabled (the timeout is 60 s).
 
 ## Not included (on purpose)
 
 - **No editor syntax highlighting.** Kotlin needs a real grammar, not a
   hand-rolled tokenizer — a later wave, if it happens.
-- **No pan/drag or download button** in the zoom lightbox — click a diagram
-  to view it larger, click outside or press Escape to close.
+- **No pan/drag or download button** in the zoom window.
+- **No automatic running.** Every run takes a click.
 - **No server mode.** The kTRIZ CLI has no `serve` command; every render
   shells out to `ktriz run`.
 - **Mobile is not supported** (`isDesktopOnly: true`) — there is no Node.js
@@ -122,9 +159,10 @@ setting, use its absolute path, e.g.
 
 ## Backlog
 
-- Have `ktriz run --output json` include the return value when it's a
-  `String`, so `println(…)` is no longer required.
-- A per-note trust model instead of auto-executing scripts on open.
+- Show a returned SVG string as a diagram, so `println(…)` is no longer
+  required.
+- A device-local CLI path, and optional per-note trust.
+- A command that renders the block in Live Preview.
 - Kotlin syntax highlighting in the editor via a real grammar.
 
 ## License

@@ -25,9 +25,9 @@ export class KtrizSettingsTab extends PluginSettingTab {
     containerEl.createEl("p", {
       cls: "setting-item-description ktriz-security-note",
       text:
-        "ktriz blocks are Kotlin scripts and are executed with your full " +
-        "user privileges — there is no sandbox. Only open notes from " +
-        "sources you trust.",
+        "ktriz blocks are Kotlin scripts. They run only when you press " +
+        "Render diagram or Re-run, with your full user rights and without " +
+        "a sandbox. Read the code first.",
     });
 
     new Setting(containerEl)
